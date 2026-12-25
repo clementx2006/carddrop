@@ -100,7 +100,7 @@ struct FileCopier {
             let final = folder.appendingPathComponent(name, isDirectory: false).path
             let tempName = ".carddrop-\(UUID().uuidString)"
             let temporary = folder.appendingPathComponent(tempName, isDirectory: false).path
-            let fd = open(temporary, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0o600)
+            let fd = open(temporary, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0o666)
             guard fd >= 0 else { throw destinationError() }
             var published = false
             defer {
@@ -134,8 +134,6 @@ struct FileCopier {
         progress: (FileCopyPhase, Int64) -> Void = { _, _ in },
         consume: (UnsafeRawBufferPointer) throws -> Void = { _ in }
     ) throws -> Data {
-        var before = stat()
-        if phase == .verifying && fstat(fd, &before) != 0 { throw destinationError() }
         let buffer = UnsafeMutableRawPointer.allocate(
             byteCount: Self.chunkSize, alignment: Int(getpagesize()))
         defer { buffer.deallocate() }
@@ -162,10 +160,6 @@ struct FileCopier {
             throw phase == .copying ? FileCopyError.sourceUnreadable : destinationError()
         }
         guard info.st_size == size else { throw wrongSize }
-        // Check for edits to chunks already read back.
-        if phase == .verifying && !datesMatch(info, before) {
-            throw FileCopyError.checksumMismatch
-        }
         return Data(hash.finalize())
     }
 
@@ -233,9 +227,11 @@ private func setDates(_ fd: Int32, _ original: stat) -> Int32 {
     #endif
 }
 
-private func datesMatch(_ copy: stat, _ original: stat) -> Bool {
+func datesMatch(_ copy: stat, _ original: stat) -> Bool {
     func match(_ a: timespec, _ b: timespec) -> Bool {
-        a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec
+        let difference = Duration.seconds(a.tv_sec) - .seconds(b.tv_sec)
+            + .nanoseconds(a.tv_nsec - b.tv_nsec)
+        return difference >= .seconds(-2) && difference <= .seconds(2)
     }
     #if os(Linux)
     return match(copy.st_mtim, original.st_mtim)

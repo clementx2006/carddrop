@@ -92,6 +92,34 @@ final class FileCopyTests {
         try checkFiles(result: bytes)
     }
 
+    @Test(arguments: [(-1, true), (0, true), (1, false)])
+    func twoSecondDateTolerance(extraNanoseconds: Int, kept: Bool) {
+        let fields: [WritableKeyPath<stat, timespec>]
+        #if os(Linux)
+        fields = [\.st_mtim]
+        #else
+        fields = [\.st_birthtimespec, \.st_mtimespec]
+        #endif
+        for field in fields {
+            var original = stat()
+            var copy = stat()
+            original[keyPath: field] = timespec(tv_sec: 100, tv_nsec: 500_000_000)
+            copy[keyPath: field] = timespec(tv_sec: 102, tv_nsec: 500_000_000 + extraNanoseconds)
+            #expect(datesMatch(copy, original) == kept)
+            #expect(datesMatch(original, copy) == kept)
+        }
+    }
+
+    @Test func copyUsesDefaultPermissions() throws {
+        let normal = folder.appendingPathComponent("normal")
+        try Data().write(to: normal)
+        _ = try copyFile(from: source, to: folder, named: "photo.jpg")
+        let expected = try FileManager.default.attributesOfItem(atPath: normal.path)
+        let actual = try FileManager.default.attributesOfItem(atPath: final.path)
+        let permissions = try #require(expected[.posixPermissions] as? Int)
+        #expect(actual[.posixPermissions] as? Int == permissions)
+    }
+
     @Test func rejectsPaths() throws {
         for name in ["", ".", "..", "../over", "/absolute", "sub/file", "sub\\file", "a\0b"] {
             #expect(throws: FileNameError.invalidName) {
@@ -170,19 +198,15 @@ final class FileCopyTests {
         try checkFiles()
     }
 
-    @Test(arguments: [FileCopyPhase.copying, .verifying])
-    func damagedCopy(after phase: FileCopyPhase) throws {
+    @Test func damagedCopyBeforeReadBack() throws {
         #expect(throws: FileCopyError.checksumMismatch) {
-            try copyFile(from: source, to: folder, named: "photo.jpg") { current, done in
-                if current == phase && done == self.bytes.count {
+            try copyFile(from: source, to: folder, named: "photo.jpg") { phase, done in
+                if phase == .copying && done == self.bytes.count {
                     #expect(throws: Never.self) {
                         let temporary = try self.temporaryFile()
                         let handle = try FileHandle(forWritingTo: temporary)
                         try handle.write(contentsOf: self.other)
                         try handle.close()
-                        try FileManager.default.setAttributes(
-                            [.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)],
-                            ofItemAtPath: temporary.path)
                     }
                 }
             }

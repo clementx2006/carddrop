@@ -1,0 +1,59 @@
+# Save as .github/workflows/test.yml
+# Builds and tests Carddrop on macOS. It has no secrets and cannot write to the repository.
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  macos:
+    # Use this name for the required status check in the main branch ruleset.
+    name: macOS build and tests
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Show tool versions
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Test CarddropCore
+        run: swift test --package-path CarddropCore 2>&1 | tee "$RUNNER_TEMP/core.log"
+
+      # Signs locally without an Apple account, which is enough for tests but not for release.
+      - name: Build and test the app
+        run: |
+          xcodebuild test \
+            -project Carddrop.xcodeproj \
+            -scheme Carddrop \
+            -destination 'platform=macOS' \
+            -only-testing:CarddropTests \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY=- \
+            DEVELOPMENT_TEAM= \
+            2>&1 | tee "$RUNNER_TEMP/app.log"
+
+      # Lets the agent read the errors with "gh run view" without downloading the full log.
+      - name: Summarise errors
+        if: failure()
+        run: |
+          { grep -hE 'error:|recorded an issue' "$RUNNER_TEMP"/*.log || true; } \
+            | awk '!seen[$0]++ && ++n <= 10 { print "::error::" $0 }'

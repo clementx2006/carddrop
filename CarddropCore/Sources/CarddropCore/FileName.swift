@@ -38,6 +38,11 @@ func fileNameComparisonKey(_ name: some StringProtocol) -> String {
 private let forbiddenCharacters = CharacterSet(charactersIn: "/\\:").union(.newlines)
 
 private func validatedKey(_ name: String) throws(FileNameError) -> String {
+    try validateFileName(name)
+    return fileNameComparisonKey(name)
+}
+
+func validateFileName(_ name: String) throws(FileNameError) {
     let maxNameBytes = 255
     guard !name.allSatisfy(\.isWhitespace), name != ".", name != "..",
         !name.unicodeScalars.contains(where: {
@@ -45,7 +50,6 @@ private func validatedKey(_ name: String) throws(FileNameError) -> String {
         })
     else { throw .invalidName }
     guard name.utf8.count <= maxNameBytes else { throw .nameTooLong }
-    return fileNameComparisonKey(name)
 }
 
 private func splitName(

@@ -20,6 +20,7 @@ extension DestinationFolder {
 
 private let capture = CaptureTime(seconds: 123, nanoseconds: 456)
 private let photo = FileDetails(name: "A.DNG", size: 10, captureTime: capture, camera: "M")
+private let xmp = FileDetails(name: "A.xmp", size: 50, captureTime: capture, camera: "M")
 
 @Test func sameContentWinsOverNameAndCaptureMatches() {
     let folder = DestinationFolder(files: [
@@ -171,24 +172,59 @@ func missingDetailsOnBothFilesDoNotMatch(file: FileDetails) {
 func sidecarFollowsTheChosenPhotoWithoutHashing(name: String) {
     let xmp = FileDetails(name: name, size: 50)
     let folder = DestinationFolder(files: [xmp])
-    for decision in [DuplicateDecision.skip, .leaveUnselected] {
+    for decision in [DuplicateDecision.skip, .leaveUnselected, .importWithNewName] {
         #expect(folder.decisionWithoutHashing(for: xmp, photoDecision: decision) == decision)
     }
 }
 
-@Test(arguments: [nil, DuplicateDecision.import, .importWithNewName])
-func sidecarWithoutAPhotoOrWithAnImportedPhotoGetsItsOwnCheck(decision: DuplicateDecision?) {
-    let xmp = FileDetails(name: "A.xmp", size: 50, captureTime: capture, camera: "M")
-    let existing = DestinationFolder(files: [FileDetails(name: "old.xmp", size: 50)])
-    let result = existing.decision(
-        for: xmp, photoDecision: decision,
-        cardHash: { "same" }, destinationHash: { _ in "same" })
-    #expect(result == .skip)
+@Test func renamedPhotoRequiresANewSidecarNameEvenInAnEmptyFolder() {
+    let result = DestinationFolder().decisionWithoutHashing(
+        for: xmp, photoDecision: .importWithNewName)
+    #expect(result == .importWithNewName)
+}
 
+@Test func identicalSidecarUnderAnotherNameOnlyCountsWithoutAPhoto() {
+    let existing = DestinationFolder(files: [FileDetails(name: "old.xmp", size: 50)])
+    #expect(existing.decisionWithoutHashing(for: xmp, photoDecision: .import) == .import)
+    let result = existing.decision(
+        for: xmp, cardHash: { "same" }, destinationHash: { _ in "same" })
+    #expect(result == .skip)
+}
+
+@Test func sidecarSizeMismatchRequiresANewNameWithoutHashing() {
+    let folder = DestinationFolder(files: [
+        FileDetails(name: "old.xmp", size: 50),
+        FileDetails(name: "a.XMP", size: 30, captureTime: capture, camera: "M"),
+    ])
+    let result = folder.decisionWithoutHashing(for: xmp, photoDecision: .import)
+    #expect(result == .importWithNewName)
+}
+
+@Test(arguments: [("same", DuplicateDecision.skip), ("edited", .importWithNewName)])
+func importedPhotoChecksOnlySidecarsWithMatchingNameAndSize(
+    existingHash: String, expected: DuplicateDecision
+) {
+    let folder = DestinationFolder(files: [
+        FileDetails(name: "other.xmp", size: 50),
+        FileDetails(name: "a.xmp", size: 40),
+        FileDetails(name: "A.XMP", size: 50, captureTime: capture, camera: "M"),
+    ])
+    var requested: [String] = []
+    let result = folder.decision(
+        for: xmp, photoDecision: .import, cardHash: { "same" },
+        destinationHash: { file in
+            requested.append(file.name)
+            return file.name == "A.XMP" ? existingHash : "same"
+        })
+    #expect(requested == ["A.XMP"])
+    #expect(result == expected)
+}
+
+@Test func sidecarWithoutAPhotoUsesTheOrdinaryNameAndCaptureRules() {
     var folder = DestinationFolder()
-    #expect(folder.decisionWithoutHashing(for: xmp, photoDecision: decision) == .import)
+    #expect(folder.decisionWithoutHashing(for: xmp) == .import)
     folder.add(FileDetails(name: "a.XMP", size: 30))
-    #expect(folder.decisionWithoutHashing(for: xmp, photoDecision: decision) == .importWithNewName)
+    #expect(folder.decisionWithoutHashing(for: xmp) == .importWithNewName)
     folder.add(FileDetails(name: "A.xmp", size: 35, captureTime: capture, camera: "M"))
-    #expect(folder.decisionWithoutHashing(for: xmp, photoDecision: decision) == .leaveUnselected)
+    #expect(folder.decisionWithoutHashing(for: xmp) == .leaveUnselected)
 }

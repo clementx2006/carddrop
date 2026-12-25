@@ -67,20 +67,21 @@ public struct DestinationFolder: Sendable {
         cardHash: () throws -> Digest,
         destinationHash: (FileDetails) throws -> Digest
     ) rethrows -> DuplicateDecision {
-        let name = fileNameComparisonKey(file.name)
-        if let photoDecision, name.hasSuffix(".xmp"),
-            photoDecision == .skip || photoDecision == .leaveUnselected
-        {
-            return photoDecision
-        }
-
-        if let candidates = filesBySize[file.size] {
+        func matchesContent(in candidates: [FileDetails]) throws -> Bool {
+            guard !candidates.isEmpty else { return false }
             let hash = try cardHash()
-            for candidate in candidates where try destinationHash(candidate) == hash {
-                return .skip
-            }
+            return try candidates.contains { try destinationHash($0) == hash }
         }
 
+        let name = fileNameComparisonKey(file.name)
+        if let photoDecision, name.hasSuffix(".xmp") {
+            guard photoDecision == .import else { return photoDecision }
+            guard let clashes = filesByName[name] else { return .import }
+            let candidates = clashes.filter { $0.size == file.size }
+            return try matchesContent(in: candidates) ? .skip : .importWithNewName
+        }
+
+        if try matchesContent(in: filesBySize[file.size] ?? []) { return .skip }
         guard let clashes = filesByName[name] else { return .import }
         if clashes.contains(where: { file.matchesCapture(of: $0) }) {
             return .leaveUnselected

@@ -1,6 +1,3 @@
-# Save as .github/workflows/test.yml
-# Tests CarddropCore on Linux, and builds and tests the app on macOS.
-# It has no secrets and cannot write to the repository.
 name: Tests
 
 on:
@@ -21,7 +18,6 @@ defaults:
 
 jobs:
   core:
-    # Use this name for the required status check in the main branch ruleset.
     name: Core tests
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -43,7 +39,6 @@ jobs:
             | awk '!seen[$0]++ && ++n <= 10 { print "::error::" $0 }'
 
   macos:
-    # Not a required check, because GitHub is often short of Xcode 27 machines.
     name: macOS build and tests
     runs-on: xcode-27
     timeout-minutes: 30
@@ -63,7 +58,6 @@ jobs:
       - name: Test CarddropCore
         run: swift test --package-path CarddropCore 2>&1 | tee "$RUNNER_TEMP/core.log"
 
-      # Signs locally without an Apple account, which is enough for tests but not for release.
       - name: Build and test the app
         run: |
           xcodebuild test \
@@ -76,7 +70,6 @@ jobs:
             DEVELOPMENT_TEAM= \
             2>&1 | tee "$RUNNER_TEMP/app.log"
 
-      # Lets the agent read the errors with "gh run view" without downloading the full log.
       - name: Summarise errors
         if: failure()
         run: |

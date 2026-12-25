@@ -1,5 +1,6 @@
 # Save as .github/workflows/test.yml
-# Builds and tests Carddrop on macOS. It has no secrets and cannot write to the repository.
+# Tests CarddropCore on Linux, and builds and tests the app on macOS.
+# It has no secrets and cannot write to the repository.
 name: Tests
 
 on:
@@ -19,8 +20,30 @@ defaults:
     shell: bash
 
 jobs:
-  macos:
+  core:
     # Use this name for the required status check in the main branch ruleset.
+    name: Core tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test CarddropCore on Linux
+        run: |
+          swift --version
+          swift test --package-path CarddropCore 2>&1 | tee "$RUNNER_TEMP/core.log"
+
+      - name: Summarise errors
+        if: failure()
+        run: |
+          { grep -hE 'error:|recorded an issue' "$RUNNER_TEMP"/*.log || true; } \
+            | awk '!seen[$0]++ && ++n <= 10 { print "::error::" $0 }'
+
+  macos:
+    # Not a required check, because GitHub is often short of Xcode 27 machines.
     name: macOS build and tests
     runs-on: xcode-27
     timeout-minutes: 30

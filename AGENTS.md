@@ -26,7 +26,8 @@ If you have not been told which role you have, ask.
 - You are in a Linux sandbox (ARM64) with no access to the owner's Mac. Work only in this clone.
 - Xcode, code signing and the app's interface are not available here. Never say the app builds or works on macOS unless a macOS run shows it.
 - Run the tests that work here with `swift test --package-path CarddropCore`.
-- GitHub Actions builds and tests the app on macOS for each pull request. See the result with `gh pr checks`, and the error messages with `gh run view RUN_ID`.
+- GitHub Actions tests `CarddropCore` on Linux, and builds and tests the app on macOS, for each pull request. See the result with `gh pr checks`, and the error messages with `gh run view RUN_ID`.
+- If the macOS job is cancelled because it was "not acquired by Runner", GitHub had no Mac free. That is not a fault in the code, so don't change anything to fix it. Report that macOS is untested.
 - GitHub access is already set up outside the sandbox. If `gh` or `git push` fails, stop and report it. Never sign in or ask for a token.
 - Only approved network hosts are reachable. If a request is blocked, stop and say which host you need and why.
 

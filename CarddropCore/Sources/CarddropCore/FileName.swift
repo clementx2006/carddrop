@@ -12,7 +12,7 @@ public func destinationFileNames(
 ) throws(FileNameError) -> [String] {
     var taken = Set<String>()
     for name in existingNames {
-        taken.insert(try validatedKey(name))
+        taken.insert(comparisonKey(name))
     }
 
     let originals = try Set(names.map(validatedKey))

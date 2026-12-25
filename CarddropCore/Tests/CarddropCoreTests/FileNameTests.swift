@@ -60,7 +60,7 @@ func duplicateNamesInOneSet(names: [String]) {
     }
 }
 
-@Test func unsafeFileNames() {
+@Test func unsafeImportNames() {
     let unsafe = [
         "", " ", ".", "..", "/tmp/file", "../file", "dir/file", "dir\\file", "dir:file",
         "a\0b", "a\nb", "a\r\nb", "a\tb", "a\u{7f}b", "a\u{2028}b", "a/\u{301}b",
@@ -69,10 +69,25 @@ func duplicateNamesInOneSet(names: [String]) {
         #expect(throws: FileNameError.invalidName) {
             try destinationFileNames(for: ["safe.JPG", name], existingNames: [])
         }
-        #expect(throws: FileNameError.invalidName) {
-            try destinationFileNames(for: ["safe.JPG"], existingNames: [name])
-        }
     }
+}
+
+@Test func existingNamesDoNotBlockImports() throws {
+    let names = ["A.DNG", "A.JPG"]
+    let existing = ["Icon\r", "notes:old", String(repeating: "é", count: 128)]
+    #expect(try destinationFileNames(for: names, existingNames: existing) == names)
+
+    let taken = existing + ["a.dng", "a-1.jpg"]
+    let expected = ["A-2.DNG", "A-2.JPG"]
+    #expect(try destinationFileNames(for: names, existingNames: taken) == expected)
+}
+
+@Test func longExistingNamesStillCountAsClashes() throws {
+    let stem = String(repeating: "é", count: 100)
+    let existing = String(repeating: "e\u{301}", count: 100) + ".jpg"
+    #expect(existing.utf8.count > 255)
+    let result = try destinationFileNames(for: [stem + ".JPG"], existingNames: [existing])
+    #expect(result == [stem + "-1.JPG"])
 }
 
 @Test func fileNameByteLimit() throws {

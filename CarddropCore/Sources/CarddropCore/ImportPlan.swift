@@ -65,6 +65,7 @@ public struct PlannedFile: Sendable {
 }
 
 public struct ImportPlan: Sendable {
+    public let destination: URL
     public internal(set) var files: [PlannedFile] = []
     public internal(set) var copyCount = 0
     public internal(set) var copySize: Int64 = 0

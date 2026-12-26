@@ -2,6 +2,7 @@ import Foundation
 
 /// Reuse one planner for choice changes within a scan. Start a new one when files change.
 public final class ImportPlanner {
+    private let destination: URL
     private let sets: [ImportSet]
     private let reader: any CaptureDetailsReader
     private var captures: [URL: FileDetails] = [:]
@@ -11,6 +12,7 @@ public final class ImportPlanner {
         files: [CardFile], destination: URL, layout: [FolderPathPart],
         reader: any CaptureDetailsReader
     ) throws {
+        self.destination = destination
         self.reader = reader
         let visible = files.filter { !$0.name.hasPrefix(".") }
         sets = try ImportSet.group(visible).map {
@@ -32,7 +34,7 @@ public final class ImportPlanner {
         report: ([PlannedFile]) -> Void = { _ in }
     ) throws -> ImportPlan {
         try Task.checkCancellation()
-        var plan = ImportPlan()
+        var plan = ImportPlan(destination: destination)
         var pending: [HashBatch] = []
         var folders: [URL: Folder] = [:]
         for set in sets {

@@ -90,7 +90,7 @@ private func withSource<T>(_ file: URL, _ body: (Int32, stat) throws -> T) throw
     return try body(fd, info)
 }
 
-private func destinationError(_ code: Int32 = errno) -> FileCopyError {
+func destinationError(_ code: Int32 = errno) -> FileCopyError {
     switch code {
     case ENOSPC, EDQUOT: .diskFull
     case EEXIST, ENOTEMPTY: .nameTaken
@@ -103,6 +103,7 @@ private func checkCancellation() throws {
 }
 
 struct FileCopier {
+    static let temporaryPrefix = ".carddrop-"
     private static let chunkSize = 1024 * 1024
 
     enum Operation { case read, write, dates, rename }
@@ -119,15 +120,17 @@ struct FileCopier {
     }
 
     func copy(
-        from source: URL, to folder: URL, named name: String,
+        from source: URL, to folder: URL, named name: String, expectedSize: Int64? = nil,
         progress: (FileCopyPhase, Int64) -> Void = { _, _ in }
     ) throws -> FileCopyResult {
         try validateFileName(name)
         guard folder.isFileURL else { throw FileCopyError.destinationError(EINVAL) }
         try checkCancellation()
         return try withSource(source) { input, original in
+            let size = Int64(original.st_size)
+            if let expectedSize, size != expectedSize { throw FileCopyError.sourceSizeChanged }
             let final = folder.appendingPathComponent(name, isDirectory: false).path
-            let tempName = ".carddrop-\(UUID().uuidString)"
+            let tempName = Self.temporaryPrefix + UUID().uuidString
             let temporary = folder.appendingPathComponent(tempName, isDirectory: false).path
             let fd = open(temporary, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0o666)
             guard fd >= 0 else { throw destinationError() }
@@ -138,11 +141,13 @@ struct FileCopier {
             }
 
             try disableCaching(fd)
-            let size = Int64(original.st_size)
             let hash = try digest(input, size: size, phase: .copying, progress: progress) { bytes in
                 try writeAll(bytes, to: fd)
             }
             try flush(fd)
+            #if os(Linux)
+            try disableCaching(fd)
+            #endif
             guard lseek(fd, 0, SEEK_SET) == 0 else { throw destinationError() }
             let verified = try digest(fd, size: size, phase: .verifying, progress: progress)
             guard verified == hash else { throw FileCopyError.checksumMismatch }
@@ -233,15 +238,12 @@ private func disableCaching(_ fd: Int32) throws {
     #endif
 }
 
-private func flush(_ fd: Int32) throws {
+func flush(_ fd: Int32) throws {
     #if os(macOS)
     if fcntl(fd, F_FULLFSYNC) == 0 { return }
     guard [ENOTSUP, EOPNOTSUPP, EINVAL, ENOTTY].contains(errno) else { throw destinationError() }
     #endif
     guard fsync(fd) == 0 else { throw destinationError() }
-    #if os(Linux)
-    try disableCaching(fd)
-    #endif
 }
 
 private func setDates(_ fd: Int32, _ original: stat) -> Int32 {

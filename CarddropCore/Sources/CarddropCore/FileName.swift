@@ -14,7 +14,12 @@ public func destinationFileNames(
     for name in existingNames {
         taken.insert(fileNameComparisonKey(name))
     }
+    return try destinationFileNames(for: names, taken: taken)
+}
 
+func destinationFileNames(
+    for names: [String], taken: Set<String>
+) throws(FileNameError) -> [String] {
     let originals = try Set(names.map(validatedKey))
     guard originals.count == names.count else { throw .duplicateName }
     guard !taken.isDisjoint(with: originals) else { return names }
@@ -52,7 +57,7 @@ func validateFileName(_ name: String) throws(FileNameError) {
     guard name.utf8.count <= maxNameBytes else { throw .nameTooLong }
 }
 
-private func splitName(
+func splitName(
     _ name: String, in originals: Set<String>
 ) -> (stem: Substring, ending: Substring) {
     guard var dot = name.lastIndex(of: "."), dot != name.startIndex else { return (name[...], "") }

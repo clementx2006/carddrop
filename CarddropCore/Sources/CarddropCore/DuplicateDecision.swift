@@ -67,6 +67,17 @@ public struct DestinationFolder: Sendable {
         cardHash: () throws -> Digest,
         destinationHash: (FileDetails) throws -> Digest
     ) rethrows -> DuplicateDecision {
+        try decision(
+            for: file, photoDecision: photoDecision, captureDetails: { $0 },
+            cardHash: cardHash, destinationHash: destinationHash)
+    }
+
+    func decision<Digest: Equatable>(
+        for file: FileDetails, photoDecision: DuplicateDecision?,
+        captureDetails: (FileDetails) throws -> FileDetails,
+        cardHash: () throws -> Digest,
+        destinationHash: (FileDetails) throws -> Digest
+    ) rethrows -> DuplicateDecision {
         func matchesContent(in candidates: [FileDetails]) throws -> Bool {
             guard !candidates.isEmpty else { return false }
             let hash = try cardHash()
@@ -83,7 +94,7 @@ public struct DestinationFolder: Sendable {
 
         if try matchesContent(in: filesBySize[file.size] ?? []) { return .skip }
         guard let clashes = filesByName[name] else { return .import }
-        if clashes.contains(where: { file.matchesCapture(of: $0) }) {
+        if try clashes.contains(where: { try file.matchesCapture(of: captureDetails($0)) }) {
             return .leaveUnselected
         }
         return .importWithNewName

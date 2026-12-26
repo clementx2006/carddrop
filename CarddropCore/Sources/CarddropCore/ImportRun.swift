@@ -54,18 +54,22 @@ public func runImport(
 struct ImportRunner {
     var copier = FileCopier()
     var flushFolder: (URL) throws -> Void = syncFolder
+    var unlinkTemporary: (String) -> Int32 = { unlink($0) }
 
     func run(
         _ plan: ImportPlan, progress: (PlannedFile, Int64) -> Void = { _, _ in }
     ) -> ImportResult {
         var result = ImportResult(plan)
-        var folders = ImportFolders(destination: plan.destination)
+        var folders = ImportFolders(destination: plan.destination, unlinkTemporary: unlinkTemporary)
         var done: Int64 = 0
 
         for (index, item) in plan.files.enumerated() where item.action.willCopy {
             let file = item.file
             let cardFolder = file.url.deletingLastPathComponent()
-            if Task.isCancelled { break }
+            if Task.isCancelled {
+                result.status = .cancelled
+                break
+            }
             if let reason = folders.missingFolder(onCard: cardFolder) {
                 result.status = .stopped(reason)
                 break
@@ -89,6 +93,7 @@ struct ImportRunner {
                 result.copiedCount += 1
                 if renamed { result.renamedCount += 1 }
             } catch FileCopyError.cancelled, is CancellationError {
+                result.status = .cancelled
                 break
             } catch {
                 let underlying = (error as? CocoaError)?.underlying as? POSIXError
@@ -111,7 +116,6 @@ struct ImportRunner {
                 break
             }
         }
-        if Task.isCancelled { result.status = .cancelled }
         for folder in folders.toFlush.sorted(by: { $0.path > $1.path }) {
             do {
                 try flushFolder(folder)
@@ -125,6 +129,7 @@ struct ImportRunner {
 
 private struct ImportFolders {
     let destination: URL
+    let unlinkTemporary: (String) -> Int32
     var cleaned = Set<URL>()
     var toFlush = Set<URL>()
 
@@ -164,21 +169,19 @@ private struct ImportFolders {
     }
 
     private mutating func removeTemporaryFiles(in folder: URL) throws {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path)
+        else { return }
         let prefix = FileCopier.temporaryPrefix
-        for name in try FileManager.default.contentsOfDirectory(atPath: folder.path) {
+        for name in names {
             try Task.checkCancellation()
             guard name.hasPrefix(prefix), name.utf8.count == prefix.utf8.count + 36,
                 UUID(uuidString: String(name.dropFirst(prefix.count))) != nil
             else { continue }
             let path = folder.appendingPathComponent(name, isDirectory: false).path
             var info = stat()
-            guard lstat(path, &info) == 0 else {
-                if errno == ENOENT { continue }
-                throw destinationError()
-            }
-            guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else { continue }
-            if unlink(path) != 0 && errno != ENOENT { throw destinationError() }
-            toFlush.insert(folder)
+            guard lstat(path, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG)
+            else { continue }
+            if unlinkTemporary(path) == 0 { toFlush.insert(folder) }
         }
     }
 }

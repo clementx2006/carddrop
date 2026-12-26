@@ -178,6 +178,27 @@ final class ImportRunTests: CaptureDetailsReader {
         #expect(try manager.destinationOfSymbolicLink(atPath: link.path) == file.url.path)
     }
 
+    @Test func undeletableTemporaryFileDoesNotPreventCopies() throws {
+        try manager.createDirectory(at: day, withIntermediateDirectories: true)
+        let stale = day.appendingPathComponent(FileCopier.temporaryPrefix + UUID().uuidString)
+        try Data().write(to: stale)
+        let plan = try planner([file("A.dng", "a"), file("B.dng", "bb")]).plan()
+        var attempts: [String] = []
+        let runner = ImportRunner(unlinkTemporary: { path in
+            attempts.append(path)
+            errno = EPERM
+            return -1
+        })
+        let result = runner.run(plan)
+        #expect(attempts == [stale.path])
+        #expect(result.status == .finished)
+        #expect(result.copiedCount == 2)
+        #expect(result.failedCount == 0)
+        let names = try manager.contentsOfDirectory(atPath: day.path)
+        #expect(Set(names) == [stale.lastPathComponent, "A.dng", "B.dng"])
+        try manager.removeItem(at: stale)
+    }
+
     @Test func failedSidecarCountsAsDoneAndPhotoStillCopies() throws {
         let plan = try planner([file("A.dng", "raw"), file("A.xmp", "x")]).plan()
         var reads = 0
@@ -327,6 +348,31 @@ final class ImportRunTests: CaptureDetailsReader {
         #expect(!manager.fileExists(atPath: month.path + "/2"))
         #expect(flushed == [day, month, year, destination])
         #expect(result.flushFailures == [day])
+    }
+
+    @Test func cancellationDuringFinalRenameLeavesImportFinished() async throws {
+        let plan = try planner([file("A.dng", "a")]).plan()
+        let result = await Task {
+            let copier = FileCopier { operation in
+                if operation == .rename { withUnsafeCurrentTask { $0?.cancel() } }
+                return nil
+            }
+            return ImportRunner(copier: copier).run(plan)
+        }.value
+        #expect(result.status == .finished)
+        #expect(result.copiedCount == 1)
+    }
+
+    @Test func cancellationAfterWriteFailureKeepsDiskFullReason() async throws {
+        let plan = try planner([file("A.dng", "a"), file("B.dng", "bb")]).plan()
+        let result = await Task {
+            let copier = FileCopier { $0 == .write ? ENOSPC : nil }
+            return ImportRunner(copier: copier).run(plan) { _, done in
+                if done > 0 { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+        }.value
+        #expect(result.status == .stopped(.diskFull))
+        #expect(result.files.map(\.outcome) == [.failed(.diskFull), .notAttempted])
     }
 
     @Test func cancelledDuringVerificationThenReplannedCopiesOnlyMissingFiles() async throws {

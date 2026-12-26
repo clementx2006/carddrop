@@ -70,6 +70,7 @@ public struct ImportPlan: Sendable {
     public internal(set) var copySize: Int64 = 0
     public internal(set) var checkingCount = 0
     /// Card and destination URLs, starting with the sets that need the fewest bytes read.
+    /// Hash the listed files, record each result and plan again until the list is empty.
     public internal(set) var filesToHash: [URL] = []
 }
 

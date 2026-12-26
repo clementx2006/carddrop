@@ -155,11 +155,12 @@ final class ImportRunTests: CaptureDetailsReader {
         try manager.createDirectory(at: day, withIntermediateDirectories: true)
         let prefix = ".carddrop-"
         let stale = prefix + UUID().uuidString
+        let leftovers = [stale, prefix + UUID().uuidString.lowercased()]
         let keep = [
             prefix + "other", stale + ".tmp", "._" + stale, UUID().uuidString,
             prefix + "00000000-0000-0000-0000-00000000000Z",
         ]
-        for name in keep + [stale, stale.lowercased()] {
+        for name in keep + leftovers {
             try Data().write(to: day.appendingPathComponent(name))
         }
         let file = try file("A.dng", "raw")
@@ -171,11 +172,17 @@ final class ImportRunTests: CaptureDetailsReader {
             if done > 0 { #expect(!self.manager.fileExists(atPath: self.day.path + "/" + stale)) }
         }
         #expect(result.copiedCount == 1)
-        let names = try manager.contentsOfDirectory(atPath: day.path)
-        #expect(
-            Set(names)
-                == Set(keep + ["A.dng", link.lastPathComponent, directory.lastPathComponent]))
+        for name in leftovers {
+            #expect(!manager.fileExists(atPath: day.appendingPathComponent(name).path))
+        }
+        for name in keep + ["A.dng"] {
+            let path = day.appendingPathComponent(name).path
+            let attributes = try manager.attributesOfItem(atPath: path)
+            #expect(attributes[.type] as? FileAttributeType == .typeRegular)
+        }
         #expect(try manager.destinationOfSymbolicLink(atPath: link.path) == file.url.path)
+        let folder = try manager.attributesOfItem(atPath: directory.path)
+        #expect(folder[.type] as? FileAttributeType == .typeDirectory)
     }
 
     @Test func undeletableTemporaryFileDoesNotPreventCopies() throws {

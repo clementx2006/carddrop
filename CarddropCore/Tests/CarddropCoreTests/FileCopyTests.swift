@@ -59,6 +59,20 @@ final class FileCopyTests {
         try checkFiles(original: Data(), result: Data())
     }
 
+    @Test func hashingReportsEachResultWithCumulativeBytes() throws {
+        let last = folder.appendingPathComponent(oldName)
+        let files = [source, final, last]
+        var reports: [(URL, FileHash, Int64)] = []
+        try hashFiles(files) { reports.append(($0, $1, $2)) }
+        #expect(reports.map(\.0) == files)
+        #expect(
+            try reports.map(\.1) == [
+                .sha256(sha256(of: source)), .unreadable, .sha256(sha256(of: last)),
+            ])
+        let size = Int64(bytes.count)
+        #expect(reports.map(\.2) == [size, size, size + Int64(other.count)])
+    }
+
     @Test func verifiesSeveralChunksAndKeepsDates() throws {
         let modified = Date(timeIntervalSince1970: 1_700_000_000)
         #if os(macOS)

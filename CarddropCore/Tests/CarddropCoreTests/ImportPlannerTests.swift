@@ -1,9 +1,26 @@
+import CarddropCore
 import Foundation
 import Testing
 
-@testable import CarddropCore
-
 private let recorded = CaptureTime(seconds: 123)
+
+extension ImportPlanner {
+    fileprivate func checkedPlan(
+        unselected: Set<URL> = [], selectedDespiteWarning: Set<URL> = []
+    ) throws -> ImportPlan {
+        var checked = Set<URL>()
+        while true {
+            let plan = try plan(
+                unselected: unselected, selectedDespiteWarning: selectedDespiteWarning)
+            if plan.filesToHash.isEmpty {
+                #expect(plan.checkingCount == 0)
+                return plan
+            }
+            for url in plan.filesToHash { try #require(checked.insert(url).inserted) }
+            try hashFiles(plan.filesToHash) { url, result, _ in record(result, for: url) }
+        }
+    }
+}
 
 final class ImportPlannerTests: CaptureDetailsReader {
     private let root = FileManager.default.temporaryDirectory.appendingPathComponent(
@@ -61,7 +78,7 @@ final class ImportPlannerTests: CaptureDetailsReader {
             file("a.jpg", .photo, day: 2, flagged: photo), file("A.dng", day: 1, flagged: raw),
         ]
         let plan = try planner(files, layout: [.year, .subfolder, .monthName, .subfolder, .day])
-            .plan()
+            .checkedPlan()
         #expect(plan.files.map(\.name) == ["a.DNG.xmp", "A.dng", "a.jpg", "A.MOV"])
         for item in plan.files {
             #expect(item.folder.path == destination.path + "/1970/January/\(expected)")
@@ -75,7 +92,7 @@ final class ImportPlannerTests: CaptureDetailsReader {
     @Test func invalidFilingDateFailsOnlyItsSet() throws {
         let files = try [
             file("A.dng"), file("B.dng", day: 3_000_000), file("B.xmp", .xmp),
-            file("B.jpg", .photo), file("C.mov", .video),
+            file("B.jpg", .photo), file("C.mov", .video, text: "clip"),
         ]
         var reports: [[ImportAction]] = []
         let plan = try planner(files).plan { reports.append($0.map(\.action)) }
@@ -124,13 +141,13 @@ final class ImportPlannerTests: CaptureDetailsReader {
         try write(day.appendingPathComponent("A.v2-1.jpg"), "taken")
         try write(day.appendingPathComponent("a.v2-2.xmp"), "taken")
         let planner = try planner(files)
-        let plan = try planner.plan()
+        let plan = try planner.checkedPlan()
         #expect(
             plan.files.map(\.name) == [
                 "a.v2-3.cr3.XMP", "A.v2-3.xmp", "a.v2-3.CR3", "A.v2-3.JPG",
             ])
         #expect(plan.files.allSatisfy { $0.action == .copyWithNewName })
-        let changed = try planner.plan(unselected: [files[1].url])
+        let changed = try planner.checkedPlan(unselected: [files[1].url])
         #expect(
             changed.files.map(\.name) == [
                 "a.v2-1.cr3.XMP", "A.v2-1.xmp", "a.v2-1.CR3", "A.v2.JPG",
@@ -145,11 +162,11 @@ final class ImportPlannerTests: CaptureDetailsReader {
         try write(day.appendingPathComponent("A.JPG"), "different")
         try write(day.appendingPathComponent("A.xmp"), "A.xmp")
         let planner = try planner(files)
-        let plan = try planner.plan()
+        let plan = try planner.checkedPlan()
         #expect(plan.files.map(\.name) == ["A-1.xmp", "A-1.DNG", "A-1.JPG"])
         #expect(plan.files.allSatisfy { $0.action == .copyWithNewName })
         #expect(plan.copyCount == 3)
-        let changed = try planner.plan(unselected: [files[0].url])
+        let changed = try planner.checkedPlan(unselected: [files[0].url])
         #expect(changed.files.map(\.action) == [.unselected, .unselected, .copyWithNewName])
     }
 
@@ -158,7 +175,7 @@ final class ImportPlannerTests: CaptureDetailsReader {
         try write(day.appendingPathComponent("A.xmp"), "A.xmp")
         try write(day.appendingPathComponent("A.DNG.xmp"), "edited")
         try write(day.appendingPathComponent("A-1.xmp"), "taken")
-        let plan = try planner(files).plan()
+        let plan = try planner(files).checkedPlan()
         #expect(plan.files.map(\.name) == ["A-2.xmp", "A-2.DNG.xmp", "A-2.DNG"])
         #expect(plan.files.allSatisfy { $0.action == .copyWithNewName })
         #expect(plan.copySize == files.reduce(0) { $0 + $1.size })
@@ -169,7 +186,7 @@ final class ImportPlannerTests: CaptureDetailsReader {
             file("one/A.DNG"), file("one/A.xmp", .xmp), file("one/A.JPG", .photo),
             file("one/a.jpg.xmp", .xmp), file("two/A.DNG"),
         ]
-        let plan = try planner(files).plan(unselected: [files[0].url])
+        let plan = try planner(files).checkedPlan(unselected: [files[0].url])
         #expect(plan.files.map(\.action) == [.unselected, .unselected, .copy, .copy, .copy])
         #expect(plan.files.map(\.name) == ["A.xmp", "A.DNG", "a.jpg.xmp", "A.JPG", "A.DNG"])
         #expect(plan.copyCount == 3)
@@ -183,7 +200,7 @@ final class ImportPlannerTests: CaptureDetailsReader {
             file("three/a-1.DNG", text: "third", capture: recorded, camera: "SL"),
             file("four/B.DNG", text: "other"), file("five/A.DNG", text: "first", day: 2),
         ]
-        let plan = try planner(files).plan()
+        let plan = try planner(files).checkedPlan()
         #expect(
             plan.files.map(\.name) == [
                 "A.DNG", "A-1.XMP", "a-1.dng", "A-1.JPG", "a-1.DNG", "B.DNG", "A.DNG",
@@ -206,13 +223,13 @@ final class ImportPlannerTests: CaptureDetailsReader {
             file("three/A.dng", capture: nil, camera: "M"),
         ]
         let planner = try planner(files)
-        let plan = try planner.plan()
+        let plan = try planner.checkedPlan()
         #expect(
             plan.files.map(\.action) == [
                 .possibleEdit, .possibleEdit, .copyWithNewName, .copyWithNewName,
             ])
         #expect(plan.files.map(\.name) == ["A.xmp", "A.dng", "A-1.dng", "A-2.dng"])
-        let selected = try planner.plan(selectedDespiteWarning: [files[0].url])
+        let selected = try planner.checkedPlan(selectedDespiteWarning: [files[0].url])
         #expect(selected.files.map(\.name) == ["A-1.xmp", "A-1.dng", "A-2.dng", "A-3.dng"])
         #expect(selected.files[1].action == .copyDespiteWarning)
         #expect(selected.copyCount == 4)
@@ -233,7 +250,7 @@ final class ImportPlannerTests: CaptureDetailsReader {
         try write(day.appendingPathComponent("D.DNG"), "different")
         try write(day.appendingPathComponent("D.dng.xmp"), "sidecar")
         try write(day.appendingPathComponent("E.XMP"), "sidecar")
-        let plan = try planner(files).plan(selectedDespiteWarning: Set(files.map(\.url)))
+        let plan = try planner(files).checkedPlan(selectedDespiteWarning: Set(files.map(\.url)))
         #expect(
             plan.files.map(\.action) == [
                 .skipDuplicate, .skipDuplicate, .copy, .copy, .skipDuplicate,
@@ -253,7 +270,7 @@ final class ImportPlannerTests: CaptureDetailsReader {
             file("A.dng", text: "same"), file("A.jpg", .photo, text: "same"),
             file("A.jpg.xmp", .xmp), file("A.mov", .video, text: "clip"),
         ]
-        let plan = try planner(files).plan()
+        let plan = try planner(files).checkedPlan()
         #expect(plan.files.map(\.action) == [.copy, .skipDuplicate, .skipDuplicate, .copy])
         #expect(plan.copySize == 8)
     }
@@ -271,11 +288,8 @@ final class ImportPlannerTests: CaptureDetailsReader {
         try manager.createSymbolicLink(
             atPath: day.appendingPathComponent("A-1.DNG").path, withDestinationPath: "absent")
         let planner = try planner(files)
-        planner.hash = { url in
-            Issue.record("Unexpected hash of \(url)")
-            return Data()
-        }
         let plan = try planner.plan()
+        #expect(plan.filesToHash.isEmpty)
         #expect(plan.files.map(\.name) == ["A-2.DNG", "A-2.JPG"])
         #expect(plan.files.allSatisfy { $0.action == .copyWithNewName })
         #expect(reads.isEmpty)
@@ -294,16 +308,13 @@ final class ImportPlannerTests: CaptureDetailsReader {
         let other = try write(day.appendingPathComponent("other"), "55555")
         let clash = try write(day.appendingPathComponent("D.dng"), "666666")
         let planner = try planner(files)
-        planner.hash = { url in
-            Issue.record("Unexpected hash of \(url)")
-            return Data()
-        }
         let plan = try planner.plan()
+        #expect(plan.filesToHash.isEmpty)
         #expect(
             plan.files.map(\.action) == [
                 .copy, .copy, .copy, .copyWithNewName, .copy, .copyWithNewName,
             ])
-        _ = try planner.plan(unselected: [files[0].url])
+        #expect(try planner.plan(unselected: [files[0].url]).filesToHash.isEmpty)
         #expect(reads == [other, clash])
     }
 
@@ -316,18 +327,15 @@ final class ImportPlannerTests: CaptureDetailsReader {
             file("D.dng", text: "xyz", capture: recorded, camera: "SL"),
         ]
         let planner = try planner(files)
-        var hashes: [URL] = []
-        planner.hash = { url in
-            hashes.append(url)
-            return try sha256(of: url)
-        }
+        let requested = try planner.plan().filesToHash
+        #expect(Set(requested) == [existing, files[0].url, files[1].url, files[2].url])
+        #expect(requested.count == 4)
         for _ in 1...2 {
-            let plan = try planner.plan()
+            let plan = try planner.checkedPlan()
             #expect(plan.files.map(\.action) == [.skipDuplicate, .copy, .skipDuplicate, .copy])
         }
         #expect(reads == [existing])
-        #expect(Set(hashes) == [existing, files[0].url, files[1].url, files[2].url])
-        #expect(hashes.count == 4)
+        #expect(try planner.plan().filesToHash.isEmpty)
     }
 
     @Test func missingDestinationDetailsAreCachedAcrossPlans() throws {
@@ -336,7 +344,7 @@ final class ImportPlannerTests: CaptureDetailsReader {
         readError = CocoaError(.fileReadNoPermission)
         let planner = try planner([source])
         for _ in 1...2 {
-            #expect(try planner.plan().files.first?.action == .skipDuplicate)
+            #expect(try planner.checkedPlan().files.first?.action == .skipDuplicate)
         }
         #expect(reads == [existing])
     }
@@ -350,7 +358,7 @@ final class ImportPlannerTests: CaptureDetailsReader {
             file("A.mov", .video, text: "mov", capture: recorded, camera: "M"),
         ]
         let planner = try planner(files)
-        planner.hash = { _ in Data([1]) }
+        for file in files { planner.record(.sha256(Data([1])), for: file.url) }
         let plan = try planner.plan()
         #expect(plan.files.map(\.action) == [.copy, .copy, .skipDuplicate])
     }
@@ -362,12 +370,8 @@ final class ImportPlannerTests: CaptureDetailsReader {
             file("B.DNG", text: "222"), file("C.DNG", text: "111"), file("D.DNG", text: "44"),
         ]
         let planner = try planner(files)
-        var hashed: [URL] = []
-        planner.hash = { url in
-            hashed.append(url)
-            return try sha256(of: url)
-        }
-        let first = try planner.plan()
+        let hashed = try planner.plan().filesToHash
+        let first = try planner.checkedPlan()
         #expect(first.files.map(\.action) == [.possibleEdit, .copy, .skipDuplicate, .copy])
         let selected = try planner.plan(selectedDespiteWarning: [files[0].url, files[2].url])
         #expect(
@@ -390,14 +394,13 @@ final class ImportPlannerTests: CaptureDetailsReader {
         ]
         try manager.removeItem(at: files[4].url)
         let planner = try planner(files)
-        var attempts: [URL: Int] = [:]
-        planner.hash = { url in
-            attempts[url, default: 0] += 1
-            if url == unreadable || url == files[1].url { throw FileCopyError.sourceUnreadable }
-            return try sha256(of: url)
-        }
+        let requested = try planner.plan().filesToHash
+        #expect(requested.contains(unreadable))
+        #expect(requested.contains(files[1].url))
+        planner.record(.unreadable, for: unreadable)
+        planner.record(.unreadable, for: files[1].url)
         for _ in 1...2 {
-            let plan = try planner.plan()
+            let plan = try planner.checkedPlan()
             #expect(
                 plan.files.map(\.action) == [
                     .copyWithNewName, .failed(.unreadableCardFile), .failed(.unreadableCardFile),
@@ -406,17 +409,131 @@ final class ImportPlannerTests: CaptureDetailsReader {
             #expect(plan.copyCount == 3)
             #expect(plan.copySize == 11)
         }
-        #expect(attempts[unreadable] == 1)
-        #expect(attempts[files[1].url] == 1)
+        #expect(try planner.plan().filesToHash.isEmpty)
     }
 
-    @Test func cardReadErrorIsReportedBeforeAnotherSetCanCompareAgainstIt() throws {
+    @Test func planningUsesOnlySuppliedHashes() throws {
+        let source = try file("A.dng", text: "same")
+        let existing = try write(day.appendingPathComponent("other"), "same")
+        let planner = try planner([source])
+        for _ in 1...2 {
+            let plan = try planner.plan()
+            #expect(plan.files.first?.action == .checking)
+            #expect(plan.filesToHash == [source.url, existing])
+        }
+        planner.record(.sha256(Data([1])), for: source.url)
+        #expect(try planner.plan().filesToHash == [existing])
+        planner.record(.sha256(Data([2])), for: existing)
+        #expect(try planner.plan().files.first?.action == .copy)
+        #expect(reads == [existing])
+    }
+
+    @Test func knownMatchNeedsNoOtherCandidates() throws {
+        let source = try file("A.dng", text: "same")
+        try write(day.appendingPathComponent("one"), "same")
+        try write(day.appendingPathComponent("two"), "same")
+        let planner = try planner([source])
+        let requested = try planner.plan().filesToHash
+        try #require(requested.count == 3)
+        let hash = try sha256(of: source.url)
+        planner.record(.sha256(hash), for: source.url)
+        planner.record(.sha256(hash), for: requested[2])
+        let plan = try planner.plan()
+        #expect(plan.filesToHash.isEmpty)
+        #expect(plan.files.first?.action == .skipDuplicate)
+    }
+
+    @Test func waitingSetTakesNoNamesOrSpace() throws {
+        let files = try [
+            file("one/A.dng", text: "raw"), file("one/A.xmp", .xmp, text: "x"),
+            file("one/A.jpg", .photo, text: "jpeg"), file("two/A.dng", text: "ok"),
+        ]
+        let existing = try write(day.appendingPathComponent("old"), "jpeg")
+        let planner = try planner(files)
+        var reports: [[ImportAction]] = []
+        let plan = try planner.plan { reports.append($0.map(\.action)) }
+        #expect(reports == [[.checking, .checking, .checking], [.copy]])
+        #expect(plan.files.last?.name == "A.dng")
+        #expect(plan.checkingCount == 3)
+        #expect(plan.copyCount == 1)
+        #expect(plan.copySize == 2)
+        #expect(plan.filesToHash == [files[2].url, existing])
+        let changed = try planner.plan(unselected: [files[2].url])
+        #expect(changed.filesToHash.isEmpty)
+        #expect(changed.checkingCount == 0)
+        #expect(changed.files.map(\.action) == [.copy, .copy, .unselected, .copyWithNewName])
+    }
+
+    @Test func checksSmallestSetsFirstAndRequestsSharedFilesOnce() throws {
+        let video = try file("clip.mov", .video, text: "1234567890")
+        let raw = try file("A.dng", text: "1234")
+        let jpeg = try file("A.jpg", .photo, text: "123")
+        let first = try file("B.dng", text: "12345")
+        let second = try file("C.dng", text: "54321")
+        let oldVideo = try write(day.appendingPathComponent("movie"), "1234567890")
+        let oldRaw = try write(day.appendingPathComponent("raw"), "1234")
+        let oldJPEG = try write(day.appendingPathComponent("jpeg"), "123")
+        let shared = try write(day.appendingPathComponent("shared"), "12345")
+        let planner = try planner([video, raw, jpeg, first, second])
+        let plan = try planner.plan()
+        #expect(plan.files.first?.file.url == video.url)
+        #expect(
+            plan.filesToHash == [
+                first.url, shared, second.url, raw.url, oldRaw, jpeg.url, oldJPEG,
+                video.url, oldVideo,
+            ])
+        planner.record(.sha256(try sha256(of: video.url)), for: video.url)
+        #expect(try planner.plan().filesToHash.first == oldVideo)
+    }
+
+    @Test(arguments: [
+        [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0],
+    ])
+    func resultOrderDoesNotChangeThePlan(order: [Int]) throws {
+        let files = try [file("one/A.dng", text: "new"), file("two/A.dng", text: "new")]
+        let old = try write(day.appendingPathComponent("A.dng"), "old")
+        let urls = [files[0].url, files[1].url, old]
+        let planner = try planner(files)
+        var plan = try planner.plan()
+        #expect(Set(plan.filesToHash) == Set(urls))
+        for index in order {
+            let url = urls[index]
+            planner.record(.sha256(try sha256(of: url)), for: url)
+            plan = try planner.plan()
+            #expect(!plan.filesToHash.contains(url))
+        }
+        #expect(plan.filesToHash.isEmpty)
+        #expect(plan.checkingCount == 0)
+        #expect(plan.files.map(\.action) == [.copyWithNewName, .skipDuplicate])
+        #expect(plan.files.map(\.name) == ["A-1.dng", "A.dng"])
+        #expect(plan.copyCount == 1)
+        #expect(plan.copySize == 3)
+    }
+
+    @Test func verifiedCopySuppliesBothHashes() throws {
+        let source = try file("A.dng", text: "raw")
+        let other = try file("B.dng", text: "raw")
+        let planner = try planner([source, other])
+        let initial = try planner.plan()
+        #expect(initial.files.map(\.action) == [.copy, .checking])
+        try manager.createDirectory(at: day, withIntermediateDirectories: true)
+        let copy = try copyFile(from: source.url, to: day, named: "A.dng")
+        planner.record(.sha256(copy.sha256), for: source.url)
+        planner.record(.sha256(copy.sha256), for: day.appendingPathComponent("A.dng"))
+        let changed = try planner.plan()
+        #expect(changed.files.map(\.action) == [.skipDuplicate, .checking])
+        #expect(changed.filesToHash == [other.url])
+        #expect(try planner.checkedPlan().files.map(\.action) == [.skipDuplicate, .skipDuplicate])
+    }
+
+    @Test func onlyTheLaterSetWaitsForACardComparison() throws {
         let files = try [file("one/A.dng", text: "123"), file("two/A.dng", text: "456")]
         let planner = try planner(files)
-        planner.hash = { url in
-            if url == files[0].url { throw FileCopyError.sourceUnreadable }
-            return try sha256(of: url)
-        }
+        let initial = try planner.plan()
+        #expect(initial.files.map(\.action) == [.copy, .checking])
+        #expect(initial.checkingCount == 1)
+        #expect(Set(initial.filesToHash) == Set(files.map(\.url)))
+        planner.record(.unreadable, for: files[0].url)
         var actions: [ImportAction] = []
         let plan = try planner.plan { actions += $0.map(\.action) }
         #expect(actions == [.failed(.unreadableCardFile), .copy])
@@ -444,7 +561,7 @@ final class ImportPlannerTests: CaptureDetailsReader {
         let long = String(repeating: "A", count: 250) + ".DNG"
         try write(day.appendingPathComponent(long), "taken")
         let files = try [file(long), file("B.jpg", .photo)]
-        let plan = try planner(files).plan()
+        let plan = try planner(files).checkedPlan()
         #expect(plan.files.map(\.action) == [.failed(.invalidName), .copy])
         #expect(plan.copyCount == 1)
     }
@@ -473,33 +590,40 @@ final class ImportPlannerTests: CaptureDetailsReader {
     }
 
     @Test func reportsEachSetBeforeCheckingTheNext() throws {
-        try write(day.appendingPathComponent("old"), "abc")
+        let existing = try write(day.appendingPathComponent("old"), "abc")
         let files = try [file("A.DNG"), file("B.DNG", text: "abc"), file("A.xmp", .xmp)]
         let planner = try planner(files)
         var reported: [[String]] = []
-        planner.hash = { url in
-            #expect(reported == [["A.xmp", "A.DNG"]])
-            return try sha256(of: url)
+        let plan = try planner.plan {
+            if reported.isEmpty { #expect(reads.isEmpty) }
+            reported.append($0.map(\.name))
         }
-        let plan = try planner.plan { reported.append($0.map(\.name)) }
         #expect(reported == [["A.xmp", "A.DNG"], ["B.DNG"]])
-        #expect(plan.files.last?.action == .skipDuplicate)
+        #expect(reads == [existing])
+        #expect(plan.files.last?.action == .checking)
+        #expect(try planner.checkedPlan().files.last?.action == .skipDuplicate)
     }
 
     @Test(arguments: [true, false])
-    func cancellationDuringHashDoesNotFailOrCacheTheFile(onCard: Bool) throws {
+    func cancellingKeepsReportedResults(cardFirst: Bool) async throws {
         let existing = try write(day.appendingPathComponent("old"), "abc")
         let source = try file("A.DNG", text: "abc")
         let planner = try planner([source])
-        planner.hash = { url in
-            if url == (onCard ? source.url : existing) { throw FileCopyError.cancelled }
-            return try sha256(of: url)
-        }
-        #expect(throws: CancellationError.self) {
-            try planner.plan { _ in Issue.record("Cancelled set reported") }
-        }
-        planner.hash = sha256(of:)
-        #expect(try planner.plan().files.first?.action == .skipDuplicate)
+        let urls = cardFirst ? [source.url, existing] : [existing, source.url]
+        let reported = await Task {
+            var results: [(URL, FileHash)] = []
+            #expect(throws: CancellationError.self) {
+                try hashFiles(urls) { url, result, _ in
+                    results.append((url, result))
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+            }
+            return results
+        }.value
+        #expect(reported.map(\.0) == [urls[0]])
+        for (url, result) in reported { planner.record(result, for: url) }
+        #expect(try planner.plan().filesToHash == [urls[1]])
+        #expect(try planner.checkedPlan().files.first?.action == .skipDuplicate)
     }
 
     @Test func taskCancellationStopsAfterReportedSet() async throws {
@@ -545,7 +669,7 @@ final class ImportPlannerTests: CaptureDetailsReader {
         }
         let before = try snapshot()
         let planner = try planner(files)
-        #expect(try planner.plan().copyCount == 3)
+        #expect(try planner.checkedPlan().copyCount == 3)
         #expect(try planner.plan(unselected: [files[0].url]).copyCount == 1)
         #expect(try snapshot() == before)
     }

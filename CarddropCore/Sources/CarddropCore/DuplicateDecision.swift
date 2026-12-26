@@ -73,26 +73,25 @@ public struct DestinationFolder: Sendable {
         cardHash: () throws -> Digest,
         destinationHash: (FileDetails) throws -> Digest
     ) rethrows -> DuplicateDecision {
-        try decision(
+        var cached: Digest?
+        return try decision(
             for: file, photoDecision: photoDecision, captureDetails: { $0 },
-            cardHash: cardHash, destinationHash: destinationHash)
-    }
-
-    func decision<Digest: Equatable>(
-        for file: FileDetails, photoDecision: DuplicateDecision?,
-        captureDetails: (FileDetails) throws -> FileDetails,
-        cardHash: () throws -> Digest,
-        destinationHash: (FileDetails) throws -> Digest
-    ) rethrows -> DuplicateDecision {
-        func matchesContent(in candidates: [FileDetails]) throws -> Bool {
-            var cached: Digest?
-            for candidate in candidates {
-                guard try file.mayMatchContent(of: captureDetails(candidate)) else { continue }
+            matches: { candidate in
                 let hash = try cached ?? cardHash()
                 cached = hash
-                if try destinationHash(candidate) == hash { return true }
+                return try destinationHash(candidate) == hash
+            })
+    }
+
+    func decision(
+        for file: FileDetails, photoDecision: DuplicateDecision?,
+        captureDetails: (FileDetails) throws -> FileDetails,
+        matches: (FileDetails) throws -> Bool
+    ) rethrows -> DuplicateDecision {
+        func matchesContent(in candidates: [FileDetails]) throws -> Bool {
+            try candidates.contains { candidate in
+                try file.mayMatchContent(of: captureDetails(candidate)) && matches(candidate)
             }
-            return false
         }
 
         let name = fileNameComparisonKey(file.name)

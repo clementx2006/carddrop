@@ -41,7 +41,7 @@ public protocol CaptureDetailsReader {
 
 public enum ImportAction: Equatable, Sendable {
     case copy, copyWithNewName, copyDespiteWarning
-    case skipDuplicate, unselected, possibleEdit
+    case skipDuplicate, unselected, possibleEdit, checking
     case failed(Failure)
 
     public enum Failure: Sendable {
@@ -68,6 +68,9 @@ public struct ImportPlan: Sendable {
     public internal(set) var files: [PlannedFile] = []
     public internal(set) var copyCount = 0
     public internal(set) var copySize: Int64 = 0
+    public internal(set) var checkingCount = 0
+    /// Card and destination URLs, starting with the sets that need the fewest bytes read.
+    public internal(set) var filesToHash: [URL] = []
 }
 
 struct ImportSet {

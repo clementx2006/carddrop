@@ -72,6 +72,30 @@ final class ImportPlannerTests: CaptureDetailsReader {
         #expect(!manager.fileExists(atPath: destination.path))
     }
 
+    @Test func invalidFilingDateFailsOnlyItsSet() throws {
+        let files = try [
+            file("A.dng"), file("B.dng", day: 3_000_000), file("B.xmp", .xmp),
+            file("B.jpg", .photo), file("C.mov", .video),
+        ]
+        var reports: [[ImportAction]] = []
+        let plan = try planner(files).plan { reports.append($0.map(\.action)) }
+        let failed = ImportAction.failed(.invalidDate)
+        #expect(reports == [[.copy], [failed, failed, failed], [.copy]])
+        #expect(plan.files.map(\.name) == ["A.dng", "B.xmp", "B.dng", "B.jpg", "C.mov"])
+        #expect(plan.copyCount == 2)
+        #expect(plan.copySize == files[0].size + files[4].size)
+        #expect(!manager.fileExists(atPath: destination.path))
+    }
+
+    @Test func invalidLayoutStillStopsPlanning() throws {
+        for day in [Int64(1), 3_000_000] {
+            let source = try file("A.dng", day: day)
+            #expect(throws: FolderPathError.invalidLayout) {
+                try planner([source], layout: [.day, .subfolder])
+            }
+        }
+    }
+
     @Test func firstOfEachKindAndSidecarOwners() throws {
         let files = try [
             file("A.xmp", .xmp), file("a.CR3", day: 2), file("A.DNG", day: 3),
@@ -116,6 +140,30 @@ final class ImportPlannerTests: CaptureDetailsReader {
         #expect(reads.isEmpty)
     }
 
+    @Test func jpegClashKeepsIdenticalSidecarWithRenamedRaw() throws {
+        let files = try [file("A.DNG"), file("A.JPG", .photo), file("A.xmp", .xmp)]
+        try write(day.appendingPathComponent("A.JPG"), "different")
+        try write(day.appendingPathComponent("A.xmp"), "A.xmp")
+        let planner = try planner(files)
+        let plan = try planner.plan()
+        #expect(plan.files.map(\.name) == ["A-1.xmp", "A-1.DNG", "A-1.JPG"])
+        #expect(plan.files.allSatisfy { $0.action == .copyWithNewName })
+        #expect(plan.copyCount == 3)
+        let changed = try planner.plan(unselected: [files[0].url])
+        #expect(changed.files.map(\.action) == [.unselected, .unselected, .copyWithNewName])
+    }
+
+    @Test func secondSidecarForcesSuffixFreeForBothSidecars() throws {
+        let files = try [file("A.DNG"), file("A.xmp", .xmp), file("A.DNG.xmp", .xmp)]
+        try write(day.appendingPathComponent("A.xmp"), "A.xmp")
+        try write(day.appendingPathComponent("A.DNG.xmp"), "edited")
+        try write(day.appendingPathComponent("A-1.xmp"), "taken")
+        let plan = try planner(files).plan()
+        #expect(plan.files.map(\.name) == ["A-2.xmp", "A-2.DNG.xmp", "A-2.DNG"])
+        #expect(plan.files.allSatisfy { $0.action == .copyWithNewName })
+        #expect(plan.copySize == files.reduce(0) { $0 + $1.size })
+    }
+
     @Test func unselectedMediaTakesNoNameAndItsSidecarsStayWithIt() throws {
         let files = try [
             file("one/A.DNG"), file("one/A.xmp", .xmp), file("one/A.JPG", .photo),
@@ -151,7 +199,7 @@ final class ImportPlannerTests: CaptureDetailsReader {
 
     @Test func warningUsesRecordedTimeAndCameraAndSelectionReplansNames() throws {
         let existing = try write(day.appendingPathComponent("a.DNG"), "edited")
-        try write(day.appendingPathComponent("other"), "unrelated")
+        let other = try write(day.appendingPathComponent("other"), "unrelated")
         let files = try [
             file("one/A.dng", text: "camera", capture: recorded, camera: "M"),
             file("one/A.xmp", .xmp), file("two/A.dng", capture: recorded, camera: "SL"),
@@ -168,7 +216,8 @@ final class ImportPlannerTests: CaptureDetailsReader {
         #expect(selected.files.map(\.name) == ["A-1.xmp", "A-1.dng", "A-2.dng", "A-3.dng"])
         #expect(selected.files[1].action == .copyDespiteWarning)
         #expect(selected.copyCount == 4)
-        #expect(Set(reads) == [existing])
+        #expect(Set(reads) == [existing, other])
+        #expect(reads.count == 2)
     }
 
     @Test func exactDuplicatesOverrideSelectionAndAttachedSidecarsFollowMedia() throws {
@@ -193,7 +242,10 @@ final class ImportPlannerTests: CaptureDetailsReader {
         #expect(plan.files[5].name == "D-1.dng.xmp")
         #expect(plan.copyCount == 5)
         #expect(plan.copySize == 25)
-        #expect(reads == [day.appendingPathComponent("D.DNG")])
+        #expect(
+            reads.map(\.lastPathComponent).sorted() == [
+                "A.DNG", "D.DNG", "D.dng.xmp", "E.XMP", "other.xmp",
+            ])
     }
 
     @Test func identicalMediaWithinOneSetIsCopiedOnce() throws {
@@ -229,6 +281,80 @@ final class ImportPlannerTests: CaptureDetailsReader {
         #expect(reads.isEmpty)
     }
 
+    @Test(arguments: [(CaptureTime(seconds: 124), "M"), (recorded, "SL")])
+    func differentCapturesAvoidAllHashes(time: CaptureTime, camera: String) throws {
+        let files = try [
+            file("one/A.dng", text: "aaa", capture: recorded, camera: "M"),
+            file("one/A.jpg", .photo, text: "bbb", capture: time, camera: camera),
+            file("one/B.dng", text: "1111", capture: recorded, camera: "M"),
+            file("two/B.dng", text: "2222", capture: time, camera: camera),
+            file("C.dng", text: "33333", capture: time, camera: camera),
+            file("D.dng", text: "444444", capture: time, camera: camera),
+        ]
+        let other = try write(day.appendingPathComponent("other"), "55555")
+        let clash = try write(day.appendingPathComponent("D.dng"), "666666")
+        let planner = try planner(files)
+        planner.hash = { url in
+            Issue.record("Unexpected hash of \(url)")
+            return Data()
+        }
+        let plan = try planner.plan()
+        #expect(
+            plan.files.map(\.action) == [
+                .copy, .copy, .copy, .copyWithNewName, .copy, .copyWithNewName,
+            ])
+        _ = try planner.plan(unselected: [files[0].url])
+        #expect(reads == [other, clash])
+    }
+
+    @Test func missingCaptureDetailsStillRequireHashes() throws {
+        let existing = try write(day.appendingPathComponent("other"), "same")
+        let files = try [
+            file("A.dng", text: "same", capture: CaptureTime(seconds: 124)),
+            file("B.dng", text: "abc", capture: recorded, camera: "M"),
+            file("C.dng", text: "abc", camera: "SL"),
+            file("D.dng", text: "xyz", capture: recorded, camera: "SL"),
+        ]
+        let planner = try planner(files)
+        var hashes: [URL] = []
+        planner.hash = { url in
+            hashes.append(url)
+            return try sha256(of: url)
+        }
+        for _ in 1...2 {
+            let plan = try planner.plan()
+            #expect(plan.files.map(\.action) == [.skipDuplicate, .copy, .skipDuplicate, .copy])
+        }
+        #expect(reads == [existing])
+        #expect(Set(hashes) == [existing, files[0].url, files[1].url, files[2].url])
+        #expect(hashes.count == 4)
+    }
+
+    @Test func missingDestinationDetailsAreCachedAcrossPlans() throws {
+        let existing = try write(day.appendingPathComponent("other"), "same")
+        let source = try file("A.dng", text: "same", capture: recorded, camera: "M")
+        readError = CocoaError(.fileReadNoPermission)
+        let planner = try planner([source])
+        for _ in 1...2 {
+            #expect(try planner.plan().files.first?.action == .skipDuplicate)
+        }
+        #expect(reads == [existing])
+    }
+
+    @Test func hashFilterUsesSharedTimePrecisionForEachPair() throws {
+        let first = CaptureTime(seconds: 123, nanoseconds: 1)
+        let second = CaptureTime(seconds: 123, nanoseconds: 2)
+        let files = try [
+            file("A.dng", text: "raw", capture: first, camera: "M"),
+            file("A.jpg", .photo, text: "jpg", capture: second, camera: "M"),
+            file("A.mov", .video, text: "mov", capture: recorded, camera: "M"),
+        ]
+        let planner = try planner(files)
+        planner.hash = { _ in Data([1]) }
+        let plan = try planner.plan()
+        #expect(plan.files.map(\.action) == [.copy, .copy, .skipDuplicate])
+    }
+
     @Test func hashOnceAcrossSetsAndChoiceChanges() throws {
         let existing = try write(day.appendingPathComponent("a.dng"), "111")
         let files = try [
@@ -252,6 +378,7 @@ final class ImportPlannerTests: CaptureDetailsReader {
         #expect(changed.files.map(\.action) == [.unselected, .copy, .skipDuplicate, .copy])
         #expect(hashed.count == 4)
         #expect(Set(hashed) == Set([existing] + files.prefix(3).map(\.url)))
+        #expect(reads == [existing])
     }
 
     @Test func readErrorsAreLocalAndFailedHashesAreRemembered() throws {

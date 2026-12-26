@@ -10,6 +10,7 @@ public struct CardFile: Sendable {
     public let kind: Kind
     public let filingTime: CaptureTime
     public let flagged: Bool
+    /// The time recorded in the file, without any correction.
     public let captureTime: CaptureTime?
     public let camera: String?
 
@@ -27,6 +28,7 @@ public struct CardFile: Sendable {
     }
 
     var name: String { url.lastPathComponent }
+    var details: FileDetails { details(named: name) }
 
     func details(named name: String) -> FileDetails {
         FileDetails(name: name, size: size, captureTime: captureTime, camera: camera)
@@ -43,7 +45,7 @@ public enum ImportAction: Equatable, Sendable {
     case failed(Failure)
 
     public enum Failure: Sendable {
-        case unreadableCardFile, unreadableFolder, invalidName
+        case unreadableCardFile, unreadableFolder, invalidName, invalidDate
     }
 
     public var willCopy: Bool {
@@ -70,6 +72,7 @@ public struct ImportPlan: Sendable {
 
 struct ImportSet {
     let folder: URL
+    let invalidDate: Bool
     let flagged: Bool
     let files: [CardFile]
     let sidecars: [URL: [CardFile]]
@@ -79,8 +82,14 @@ struct ImportSet {
         files = media.isEmpty ? group : media
         let date = files.first { !$0.flagged } ?? files[0]
         flagged = date.flagged
-        let path = try date.filingTime.folderDate().folderPath(layout: layout)
-        folder = destination.appendingPathComponent(path, isDirectory: true)
+        if let day = try? date.filingTime.folderDate() {
+            let path = try day.folderPath(layout: layout)
+            folder = destination.appendingPathComponent(path, isDirectory: true)
+            invalidDate = false
+        } else {
+            folder = destination
+            invalidDate = true
+        }
 
         var attached: [URL: [CardFile]] = [:]
         if let first = media.first {
@@ -103,12 +112,22 @@ struct ImportSet {
         }
 
         var results: [PlannedFile] = []
+        var matchingSidecars: [Int] = []
         for file in files {
             let owner = try item(file)
             for xmp in sidecars[file.url] ?? [] {
-                results.append(try item(xmp, following: owner.action))
+                let sidecar = try item(xmp, following: owner.action)
+                if owner.action.willCopy && sidecar.action == .skipDuplicate {
+                    matchingSidecars.append(results.count)
+                }
+                results.append(sidecar)
             }
             results.append(owner)
+        }
+        if results.contains(where: {
+            $0.action == .copyWithNewName || $0.action == .copyDespiteWarning
+        }) {
+            for index in matchingSidecars { results[index].action = .copyWithNewName }
         }
         return results
     }

@@ -1,0 +1,4 @@
+module CLinuxFileIO [system] {
+    header "CLinuxFileIO.h"
+    export *
+}

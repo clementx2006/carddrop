@@ -5,9 +5,7 @@ public final class ImportPlanner {
     private let sets: [ImportSet]
     private let reader: any CaptureDetailsReader
     private var captures: [URL: FileDetails] = [:]
-    private var hashes: [URL: Data] = [:]
-    private var unreadable: Set<URL> = []
-    var hash: (URL) throws -> Data = sha256(of:)
+    private var hashes: [URL: FileHash] = [:]
 
     public init(
         files: [CardFile], destination: URL, layout: [FolderPathPart],
@@ -24,28 +22,20 @@ public final class ImportPlanner {
         }
     }
 
+    /// Record a check result or the SHA-256 from a verified copy for this scan.
+    public func record(_ result: FileHash, for url: URL) {
+        hashes[url] = result
+    }
+
     public func plan(
         unselected: Set<URL> = [], selectedDespiteWarning: Set<URL> = [],
         report: ([PlannedFile]) -> Void = { _ in }
     ) throws -> ImportPlan {
         try Task.checkCancellation()
-        // Check a source before reporting it if a later set could request its hash.
-        var candidates: [URL: [Int64: [(set: Int, details: FileDetails)]]] = [:]
-        for (index, set) in sets.enumerated() where !set.invalidDate {
-            try Task.checkCancellation()
-            for file in set.files where !unselected.contains(file.url) {
-                candidates[set.folder, default: [:]][file.size, default: []].append(
-                    (index, file.details))
-                for xmp in set.sidecars[file.url] ?? [] where !unselected.contains(xmp.url) {
-                    candidates[set.folder, default: [:]][xmp.size, default: []].append(
-                        (index, xmp.details))
-                }
-            }
-        }
-
         var plan = ImportPlan()
+        var pending: [HashBatch] = []
         var folders: [URL: Folder] = [:]
-        for (index, set) in sets.enumerated() {
+        for set in sets {
             try Task.checkCancellation()
             if set.invalidDate {
                 let failed = set.decide { _, _ in .failed(.invalidDate) }
@@ -55,7 +45,8 @@ public final class ImportPlanner {
             }
             let folder = try folders[set.folder] ?? Folder(set.folder)
             folders[set.folder] = folder
-            var mediaHashes: [(details: FileDetails, hash: Data)] = []
+            var batch = HashBatch()
+            var media: [CardFile] = []
 
             func action(for file: CardFile, following owner: ImportAction?) throws -> ImportAction {
                 try Task.checkCancellation()
@@ -64,112 +55,116 @@ public final class ImportPlanner {
                 if let owner, !owner.willCopy { return owner }
 
                 let result = try decision(
-                    for: file, in: folder, following: owner,
-                    selected: selectedDespiteWarning.contains(file.url))
-                guard result.willCopy || result == .possibleEdit else { return result }
-                let details = file.details
-                let later =
-                    candidates[set.folder]?[file.size]?.reversed().contains {
-                        $0.set > index && details.mayMatchContent(of: $0.details)
-                    } == true
-                let sibling =
-                    owner == nil
-                    && set.files.contains {
-                        $0.url != file.url && !unselected.contains($0.url)
-                            && details.mayMatchContent(of: $0.details)
-                    }
-                guard sibling || (later && result.willCopy) else { return result }
-                guard let hash = try digest(file.url) else { return .failed(.unreadableCardFile) }
-                if sibling {
-                    if mediaHashes.contains(where: {
-                        details.mayMatchContent(of: $0.details) && $0.hash == hash
-                    }) {
-                        return .skipDuplicate
-                    }
-                    if result.willCopy { mediaHashes.append((details, hash)) }
-                }
+                    for: file, in: folder, following: owner, siblings: owner == nil ? media : [],
+                    selected: selectedDespiteWarning.contains(file.url), batch: &batch)
+                if owner == nil && result.willCopy { media.append(file) }
                 return result
             }
 
             var results = try set.decide(action)
-            folder.assignNames(to: &results)
+            if batch.urls.isEmpty {
+                folder.assignNames(to: &results)
+                for result in results where result.action.willCopy {
+                    plan.copyCount += 1
+                    plan.copySize += result.file.size
+                }
+            } else {
+                pending.append(batch)
+                for index in results.indices {
+                    let action = results[index].action
+                    guard action.willCopy || action == .checking else { continue }
+                    results[index].action = .checking
+                    plan.checkingCount += 1
+                }
+            }
             try Task.checkCancellation()
             report(results)
             plan.files += results
-            for result in results where result.action.willCopy {
-                plan.copyCount += 1
-                plan.copySize += result.file.size
-            }
+        }
+        var requested = Set<URL>()
+        for batch in pending.sorted(by: { $0.bytes < $1.bytes }) {
+            try Task.checkCancellation()
+            plan.filesToHash += batch.urls.filter { requested.insert($0).inserted }
         }
         try Task.checkCancellation()
         return plan
     }
 
     private func decision(
-        for file: CardFile, in folder: Folder, following owner: ImportAction?, selected: Bool
+        for file: CardFile, in folder: Folder, following owner: ImportAction?, siblings: [CardFile],
+        selected: Bool, batch: inout HashBatch
     ) throws -> ImportAction {
-        guard !unreadable.contains(file.url),
-            FileManager.default.isReadableFile(atPath: file.url.path)
-        else {
+        let hash = hashes[file.url]
+        guard hash != .unreadable, FileManager.default.isReadableFile(atPath: file.url.path) else {
             return .failed(.unreadableCardFile)
         }
+
+        var missing: [URL] = []
+        func matches(_ url: URL) -> Bool {
+            let other = hashes[url]
+            if other == .unreadable { return false }
+            if let hash, let other { return hash == other }
+            if hash == nil && missing.isEmpty { missing.append(file.url) }
+            if other == nil { missing.append(url) }
+            return false
+        }
+
         let photoDecision: DuplicateDecision? = owner.map {
             $0 == .copy ? .import : .importWithNewName
         }
-        do {
-            let decision = try folder.files.decision(
-                for: file.details, photoDecision: photoDecision,
-                captureDetails: { existing in
-                    try Task.checkCancellation()
-                    guard folder.sources[existing.name] == nil else { return existing }
-                    let url = folder.url(for: existing)
-                    guard !unreadable.contains(url) else { return existing }
-                    if let cached = captures[url] { return cached }
-                    let capture = try read { try reader.captureDetails(for: url) }
-                    let details = FileDetails(
-                        name: existing.name, size: existing.size, captureTime: capture?.time,
-                        camera: capture?.camera)
-                    captures[url] = details
-                    return details
-                },
-                cardHash: { () throws -> Data? in
-                    guard let hash = try digest(file.url) else {
-                        throw FileCopyError.sourceUnreadable
-                    }
-                    return hash
-                },
-                destinationHash: { try digest(folder.url(for: $0)) })
-            switch decision {
-            case .import: return folder.contains(file.name) ? .copyWithNewName : .copy
-            case .importWithNewName: return .copyWithNewName
-            case .skip: return .skipDuplicate
-            case .leaveUnselected: return selected ? .copyDespiteWarning : .possibleEdit
-            }
-        } catch FileCopyError.sourceUnreadable {
-            return .failed(.unreadableCardFile)
+        let details = file.details
+        let action: ImportAction
+        switch try folder.files.decision(
+            for: details, photoDecision: photoDecision,
+            captureDetails: { try captureDetails(for: $0, in: folder) },
+            matches: { matches(folder.url(for: $0)) })
+        {
+        case .skip: return .skipDuplicate
+        case .import: action = folder.contains(file.name) ? .copyWithNewName : .copy
+        case .importWithNewName: action = .copyWithNewName
+        case .leaveUnselected: action = selected ? .copyDespiteWarning : .possibleEdit
         }
+        for sibling in siblings where details.mayMatchContent(of: sibling.details) {
+            if matches(sibling.url) { return .skipDuplicate }
+        }
+        guard !missing.isEmpty else { return action }
+        batch.add(missing, size: file.size)
+        return .checking
     }
 
-    private func digest(_ url: URL) throws -> Data? {
+    private func captureDetails(for existing: FileDetails, in folder: Folder) throws -> FileDetails
+    {
         try Task.checkCancellation()
-        if let result = hashes[url] { return result }
-        if unreadable.contains(url) { return nil }
-        guard let result = try read({ try hash(url) }) else {
-            unreadable.insert(url)
-            return nil
-        }
-        hashes[url] = result
-        return result
-    }
-
-    private func read<T>(_ body: () throws -> T) throws -> T? {
+        guard folder.sources[existing.name] == nil else { return existing }
+        let url = folder.url(for: existing)
+        guard hashes[url] != .unreadable else { return existing }
+        if let cached = captures[url] { return cached }
+        let details: FileDetails
         do {
-            return try body()
+            let capture = try reader.captureDetails(for: url)
+            details = FileDetails(
+                name: existing.name, size: existing.size, captureTime: capture.time,
+                camera: capture.camera)
         } catch FileCopyError.cancelled, is CancellationError {
             throw CancellationError()
         } catch {
             try Task.checkCancellation()
-            return nil
+            details = existing
+        }
+        captures[url] = details
+        return details
+    }
+}
+
+private struct HashBatch {
+    var urls: [URL] = []
+    var bytes: Int64 = 0
+    private var seen = Set<URL>()
+
+    mutating func add(_ missing: [URL], size: Int64) {
+        for url in missing where seen.insert(url).inserted {
+            urls.append(url)
+            bytes += size
         }
     }
 }

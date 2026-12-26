@@ -44,8 +44,37 @@ public func copyFile(
 }
 
 public func sha256(of file: URL) throws -> Data {
+    try sha256(of: file) { _ in }
+}
+
+public enum FileHash: Equatable, Sendable {
+    case sha256(Data)
+    case unreadable
+}
+
+/// Reports each result with the cumulative bytes read. Cancel the calling task to stop.
+public func hashFiles(_ files: [URL], report: (URL, FileHash, Int64) -> Void) throws {
+    var bytes: Int64 = 0
+    for file in files {
+        try Task.checkCancellation()
+        let start = bytes
+        let result: FileHash
+        do {
+            result = .sha256(try sha256(of: file) { bytes = start + $0 })
+        } catch FileCopyError.cancelled {
+            throw CancellationError()
+        } catch {
+            result = .unreadable
+        }
+        try Task.checkCancellation()
+        report(file, result, bytes)
+    }
+}
+
+private func sha256(of file: URL, progress: (Int64) -> Void) throws -> Data {
     try withSource(file) { fd, info in
-        try FileCopier().digest(fd, size: Int64(info.st_size), phase: .copying)
+        try FileCopier().digest(
+            fd, size: Int64(info.st_size), phase: .copying, progress: { _, done in progress(done) })
     }
 }
 

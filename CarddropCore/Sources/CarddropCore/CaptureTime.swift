@@ -26,7 +26,8 @@ public func videoCaptureTime(
     embedded: CaptureTime?, duration: TimeInterval? = nil, modified: CaptureTime
 ) -> (time: CaptureTime, flagged: Bool) {
     let startOf1971: Int64 = 365 * 86_400
-    guard let embedded, embedded.seconds >= startOf1971 else { return (modified, true) }
+    guard let embedded, embedded.seconds >= startOf1971, (try? embedded.folderDate()) != nil
+    else { return (modified, true) }
 
     let (seconds, overflow) = modified.seconds.subtractingReportingOverflow(embedded.seconds)
     guard !overflow else { return (embedded, true) }

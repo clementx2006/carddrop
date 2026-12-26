@@ -38,11 +38,17 @@ public struct FileDetails: Sendable {
         self.camera = camera
     }
 
-    fileprivate func matchesCapture(of other: FileDetails) -> Bool {
+    func mayMatchContent(of other: FileDetails) -> Bool {
+        size == other.size && matchesCapture(of: other) != false
+    }
+
+    // Missing details allow a content comparison but cannot establish a capture match.
+    fileprivate func matchesCapture(of other: FileDetails) -> Bool? {
         guard let captureTime, let otherTime = other.captureTime,
-            let camera, !camera.allSatisfy(\.isWhitespace), camera == other.camera
-        else { return false }
-        return captureTime.matches(otherTime)
+            let camera, !camera.allSatisfy(\.isWhitespace),
+            let otherCamera = other.camera, !otherCamera.allSatisfy(\.isWhitespace)
+        else { return nil }
+        return camera == otherCamera && captureTime.matches(otherTime)
     }
 }
 
@@ -67,10 +73,26 @@ public struct DestinationFolder: Sendable {
         cardHash: () throws -> Digest,
         destinationHash: (FileDetails) throws -> Digest
     ) rethrows -> DuplicateDecision {
+        try decision(
+            for: file, photoDecision: photoDecision, captureDetails: { $0 },
+            cardHash: cardHash, destinationHash: destinationHash)
+    }
+
+    func decision<Digest: Equatable>(
+        for file: FileDetails, photoDecision: DuplicateDecision?,
+        captureDetails: (FileDetails) throws -> FileDetails,
+        cardHash: () throws -> Digest,
+        destinationHash: (FileDetails) throws -> Digest
+    ) rethrows -> DuplicateDecision {
         func matchesContent(in candidates: [FileDetails]) throws -> Bool {
-            guard !candidates.isEmpty else { return false }
-            let hash = try cardHash()
-            return try candidates.contains { try destinationHash($0) == hash }
+            var cached: Digest?
+            for candidate in candidates {
+                guard try file.mayMatchContent(of: captureDetails(candidate)) else { continue }
+                let hash = try cached ?? cardHash()
+                cached = hash
+                if try destinationHash(candidate) == hash { return true }
+            }
+            return false
         }
 
         let name = fileNameComparisonKey(file.name)
@@ -83,7 +105,8 @@ public struct DestinationFolder: Sendable {
 
         if try matchesContent(in: filesBySize[file.size] ?? []) { return .skip }
         guard let clashes = filesByName[name] else { return .import }
-        if clashes.contains(where: { file.matchesCapture(of: $0) }) {
+        if try clashes.contains(where: { try file.matchesCapture(of: captureDetails($0)) == true })
+        {
             return .leaveUnselected
         }
         return .importWithNewName

@@ -125,18 +125,24 @@ func missingDurationCountsAsZero(delta: Int64, flagged: Bool) {
     #expect(result.flagged == flagged)
 }
 
-@Test func extremeTimesCannotOverflowDuringComparisonOrCorrection() {
-    let latest = CaptureTime(seconds: .max, nanoseconds: .max)
+@Test(arguments: [253_402_300_800, Int64.max - 3540, Int64.max])
+func videoAfterYear9999UsesTheModificationTime(seconds: Int64) {
+    let modified = time(12)
+    let result = videoCaptureTime(embedded: CaptureTime(seconds: seconds), modified: modified)
+    #expect(result.time.seconds == modified.seconds)
+    #expect(result.flagged)
+}
+
+@Test func lastSecondOfYear9999IsValidAndExtremeDifferencesCannotOverflow() {
+    let latest = CaptureTime(seconds: 253_402_300_799)
+    let valid = videoCaptureTime(embedded: latest, modified: latest)
+    #expect(valid.time.seconds == latest.seconds)
+    #expect(!valid.flagged)
+
     let earliest = CaptureTime(seconds: .min, nanoseconds: .min)
     let difference = videoCaptureTime(embedded: latest, duration: 90, modified: earliest)
-    #expect(difference.time.seconds == .max)
+    #expect(difference.time.seconds == latest.seconds)
     #expect(difference.flagged)
-
-    let embedded = CaptureTime(seconds: .max - 3540)
-    let correction = videoCaptureTime(
-        embedded: embedded, duration: 90, modified: CaptureTime(seconds: .max))
-    #expect(correction.time.seconds == embedded.seconds)
-    #expect(correction.flagged)
 }
 
 @Test(arguments: [Double.nan, .infinity, -.infinity, .greatestFiniteMagnitude, -3600])
